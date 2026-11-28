@@ -1,0 +1,41 @@
+{
+  "name": "tiktok-live-monitor",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test tests/smoke.mjs tests/pilot-euler.mjs",
+    "build": "vite build",
+    "check": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
+    "start": "node --env-file-if-exists=.env apps/server/index.ts",
+    "pilot:euler": "node --env-file-if-exists=.env scripts/pilot-euler.mjs"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@fastify/helmet": "13.2.0",
+    "@fastify/static": "11.0.0",
+    "@tailwindcss/vite": "4.3.5",
+    "fastify": "5.12.8",
+    "hls.js": "1.7.4",
+    "lucide-react": "1.82.0",
+    "motion": "14.14.0",
+    "ogl": "1.0.11",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "recharts": "3.11.2",
+    "socket.io": "4.8.4",
+    "socket.io-client": "4.8.4",
+    "tailwindcss": "4.3.5",
+    "tiktok-live-connector": "2.5.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@paper-design/shaders-react": "0.0.82",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "three": "0.134.0",
+    "typescript": "7.0.2",
+    "vanta": "0.5.24",
+    "vite": "8.4.0"
+  }
+}
