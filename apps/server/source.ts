@@ -81,7 +81,7 @@ export type Limits = { chat: number; events: number; history: number };
 export function freshSnapshot(handle: string): Snapshot {
   return {
     handle, status: 'connecting', observedAt: Date.now(),
-    metrics: { comments: 0, gifts: 0, follows: 0, shares: 0, joins: 0 },
+    metrics: { comments: 0, gifts: 0, joins: 0 },
     chat: [], events: [], history: [],
   };
 }
@@ -243,13 +243,13 @@ export function openSource(
   connection.on(WebcastEvent.FOLLOW, data => {
     const item = accept('follows', data.common);
     if (!item) return;
-    snapshot.metrics.follows++;
+    snapshot.metrics.follows = (snapshot.metrics.follows ?? 0) + 1;
     event('Novo seguidor', personName(data.user), item, 'follow');
   });
   connection.on(WebcastEvent.SHARE, data => {
     const item = accept('shares', data.common);
     if (!item) return;
-    snapshot.metrics.shares++;
+    snapshot.metrics.shares = (snapshot.metrics.shares ?? 0) + 1;
     event('Compartilhamento', undefined, item, 'share');
   });
   connection.on(WebcastEvent.MEMBER, data => {
@@ -316,7 +316,7 @@ export function openSource(
           value => value === true || value === 'true' || (count(value) ?? 0) > 0,
         );
         const roomId = boundedText(room.id, 40);
-        if (room.isLive !== true || !roomId || !/^\d{1,40}$/.test(roomId) || restricted) {
+        if (room.isLive !== true || !roomId || !/^\d{1,40}$/.test(roomId) || !Object.keys(rawRoom).length || restricted) {
           throw new Error('Public active room could not be confirmed');
         }
         if (snapshot.roomId && snapshot.roomId !== roomId) {

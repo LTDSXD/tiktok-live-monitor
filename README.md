@@ -7,7 +7,7 @@ Painel web independente para acompanhar transmissões públicas do TikTok em tem
 ## Estado do Projeto
 
 A interface, o servidor e os testes automatizados estão disponíveis neste repositório.
-- **Modo inicial (`LIVE_PROVIDER=disabled`)**: desativa a conexão ao vivo upstream e permite testar a interface, o tema visual e a resposta do sistema com dados simulados e sem credenciais.
+- **Modo inicial (`LIVE_PROVIDER=disabled`)**: desativa a conexão ao vivo upstream e permite abrir a interface e testar a resposta de integração desativada sem credenciais. Os dados simulados são usados nos testes automatizados.
 - **Modo Euler (`LIVE_PROVIDER=euler`)**: opera como piloto gerenciado e aceita somente os perfis configurados em `EULER_PILOT_HANDLES` com chave de API cadastrada.
 - **Modo Conexão Direta (`LIVE_PROVIDER=connector`)**: integração direta experimental via Webcast do TikTok (`tiktok-live-connector`). Sujeita a rate limits de assinatura e bloqueios anti-bot da rede do TikTok.
 - A reprodução de vídeo direto e o bypass de autenticação não fazem parte do escopo; o botão **Abrir LIVE no TikTok** encaminha para a transmissão oficial.
@@ -70,10 +70,10 @@ PUBLIC_ORIGIN=http://localhost:3080
 # Modos: disabled | connector | euler
 LIVE_PROVIDER=disabled
 
-# Configurações do Provedor Euler (necessárias apenas se LIVE_PROVIDER=euler)
+# A chave é obrigatória no modo Euler. O conector direto também pode usá-la para assinatura.
 EULER_API_KEY=
-# Perfis autorizados para o piloto (use * para permitir qualquer @ ou separe por vírgula)
-EULER_PILOT_HANDLES=*
+# Perfis explícitos do piloto, separados por vírgula
+EULER_PILOT_HANDLES=
 
 # Limites de capacidade e buffers
 MAX_ACTIVE_ROOMS=3
@@ -88,7 +88,7 @@ SESSION_IDLE_SECONDS=30
 | Provedor | Quando Usar | Requisitos | Comportamento |
 | --- | --- | --- | --- |
 | `disabled` (Padrão) | Avaliar a interface gráfica, layout e fluxos do cliente | Nenhum | Responde que a integração está desativada ao buscar perfis. Não gasta cotas nem realiza chamadas externas. |
-| `connector` | Testes experimentais de conexão direta com o Webcast do TikTok | Nenhum obrigatório (pode usar `signApiKey` se disponível) | Conecta diretamente via WebSocket do TikTok. Pode sofrer bloqueios temporários de IP (HTTP 429 ou `SignatureRateLimitError`) por mecanismos do TikTok. |
+| `connector` | Testes experimentais de conexão direta com o Webcast do TikTok | A conexão depende do serviço de assinatura. O projeto encaminha `EULER_API_KEY` quando fornecida. | Conecta diretamente via WebSocket do TikTok. Pode sofrer bloqueios temporários de IP (HTTP 429 ou `SignatureRateLimitError`) por mecanismos do TikTok. |
 | `euler` | Piloto com conexões estáveis gerenciadas | Conta e chave técnica no [Euler Stream](https://www.eulerstream.com/terms) | Conecta via `wss://ws.eulerstream.com`. Aceita somente perfis listados em `EULER_PILOT_HANDLES`. |
 
 Para testar isoladamente o fornecedor Euler via linha de comando:
@@ -114,12 +114,12 @@ Se a aplicação não iniciar ou não responder conforme o esperado, verifique a
 - **Causa**: O arquivo `.env` está com `LIVE_PROVIDER=disabled` (ou o arquivo `.env` não foi criado a partir de `.env.example`).
 - **Solução**: No `.env`, altere `LIVE_PROVIDER` para `connector` (conexão direta) ou `euler` (piloto gerenciado) e reinicie o servidor.
 
-### 4. Erro: "Euler requires an API key and at least one pilot profile" ao iniciar
+### 4. Erro: "Euler requires an API key and at least one explicit pilot profile" ao iniciar
 - **Causa**: `LIVE_PROVIDER=euler` foi selecionado, mas `EULER_API_KEY` está em branco ou `EULER_PILOT_HANDLES` não contém nenhum perfil.
 - **Solução**: Preencha uma chave válida em `EULER_API_KEY` e adicione ao menos um perfil em `EULER_PILOT_HANDLES` (ex: `EULER_PILOT_HANDLES=criadorexemplo`).
 
 ### 5. Mensagem no painel: "Este perfil está fora do piloto do monitor"
-- **Causa**: Em modo `LIVE_PROVIDER=euler`, o sistema restringe o acesso aos criadores cadastrados na lista do piloto para não esgotar as cotas da API.
+- **Causa**: Em modo `LIVE_PROVIDER=euler`, o sistema restringe o acesso aos criadores cadastrados na lista do piloto para limitar as consultas feitas com a chave do projeto. A seção 7.3 do Euler restringe buscas abertas por visitantes. [Termos do Euler Stream](https://www.eulerstream.com/terms)
 - **Solução**: Insira o @ do criador na variável `EULER_PILOT_HANDLES` no `.env` e reinicie o servidor.
 
 ### 6. Mensagem no painel: "Limite temporário da fonte. Tente novamente mais tarde"
@@ -169,7 +169,7 @@ tiktok-live-monitor/
 │       └── glass.ts        # Efeitos visuais e componentes de suporte
 ├── docs/
 │   ├── README.md           # Índice de documentação adicional
-│   └── TIKTOK_LIVE_CONNECTOR.md # Análise de integração do connector e vídeo HLS
+│   └── TIKTOK_LIVE_CONNECTOR.md # Integração do conector e escopo de mídia
 ├── public/                 # Fontes e recursos estáticos
 ├── scripts/
 │   └── pilot-euler.mjs     # Script de diagnóstico CLI do provedor Euler
@@ -195,3 +195,9 @@ npm test
 # Executar checagem estática de tipos
 npm run check
 ```
+
+## Verificação em produção
+
+`/api/health` confirma que o processo responde e informa o modo configurado. Verifique o fornecedor com uma consulta a um perfil autorizado. O contador diário de aberturas é local ao processo e reinicia com ele. Atrás de um proxy, visitantes podem compartilhar o limite de conexões aplicado ao endereço TCP.
+
+Veja o [índice da documentação](docs/README.md).

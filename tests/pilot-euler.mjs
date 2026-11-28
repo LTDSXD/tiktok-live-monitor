@@ -43,7 +43,7 @@ test('Euler probe distinguishes offline, access denial and quota', async () => {
 test('managed source maps room, chat, audience and likes and signals expiry for reconnect', async () => {
   const { openSource, freshSnapshot, sourceMemory } = await import('../apps/server/source.ts');
   const frames = [
-    { type: 'roomInfo', data: { roomInfo: { id: '123', isLive: true }, user: { nickname: 'Anfitrião' } } },
+    { type: 'roomInfo', data: { roomInfo: { id: '123', isLive: true }, raw: { data: { is_private: false } }, user: { nickname: 'Anfitrião' } } },
     { messages: [
       { type: 'WebcastChatMessage', data: { user: { uniqueId: 'viewer', userId: '456' }, comment: 'Teste' } },
       { type: 'WebcastRoomUserSeqMessage', data: { viewerCount: 21 } },
@@ -70,6 +70,8 @@ test('managed source maps room, chat, audience and likes and signals expiry for 
     assert.equal(snapshot.chat[0].text, 'Teste');
     assert.equal(snapshot.metrics.viewers, 21);
     assert.equal(snapshot.metrics.likes, 320);
+    assert.equal(snapshot.metrics.follows, undefined);
+    assert.equal(snapshot.metrics.shares, undefined);
     assert.equal(snapshot.metrics.gifts, 3);
     assert.equal(snapshot.metrics.diamonds, 3);
     assert.equal(interrupted, 1);

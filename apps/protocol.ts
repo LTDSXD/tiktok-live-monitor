@@ -17,8 +17,8 @@ export type Snapshot = {
     comments: number;
     gifts: number;
     diamonds?: number;
-    follows: number;
-    shares: number;
+    follows?: number;
+    shares?: number;
     joins: number;
     subscriptions?: number;
   };

@@ -23,8 +23,8 @@ const env = z.object({
 }).parse(process.env);
 
 const pilotHandles = new Set(env.EULER_PILOT_HANDLES.split(',').map(handle => handle.trim().replace(/^@/, '').toLowerCase()).filter(Boolean));
-if (env.LIVE_PROVIDER === 'euler' && (!env.EULER_API_KEY?.trim() || !pilotHandles.size)) {
-  throw new Error('Euler requires an API key and at least one pilot profile');
+if (env.LIVE_PROVIDER === 'euler' && (!env.EULER_API_KEY?.trim() || !pilotHandles.size || pilotHandles.has('*'))) {
+  throw new Error('Euler requires an API key and at least one explicit pilot profile');
 }
 
 const app = fastify({ logger: false });
@@ -80,6 +80,7 @@ type Session = {
   publish?: NodeJS.Timeout;
   upstreamRoomId?: string;
   failures: number;
+  opening?: boolean;
   memory: ReturnType<typeof sourceMemory>;
   connectedAt?: number;
   coveredMs: number;
@@ -149,6 +150,7 @@ function finish(session: Session, status: Status, message?: string) {
 
 function scheduleRetry(session: Session) {
   if (session.closed || session.retry) return;
+  if (session.connectedAt !== undefined && Date.now() - session.connectedAt >= 60_000) session.failures = 0;
   if (session.failures >= 4) {
     finish(session, 'unavailable', 'A conexão com a fonte não foi restabelecida.');
     return;
@@ -168,6 +170,7 @@ function scheduleRetry(session: Session) {
 }
 
 async function start(session: Session) {
+  if (session.closed || session.opening) return;
   const now = Date.now();
   while (upstreamStarts.length && upstreamStarts[0] <= now - 60_000) upstreamStarts.shift();
   const day = new Date(now).toISOString().slice(0, 10);
@@ -178,11 +181,10 @@ async function start(session: Session) {
   }
   upstreamStarts.push(now);
   dailyStarts.count++;
-  if (session.source) {
-    await session.source.close();
-    if (session.closed) return;
-  }
+  session.opening = true;
   try {
+    if (session.source) await session.source.close();
+    if (session.closed) return;
     const source = openSource(
       session.state.handle, env.EULER_API_KEY || undefined, session.state,
       { chat: env.MAX_CHAT_MESSAGES_PER_ROOM, events: env.MAX_RECENT_EVENTS_PER_ROOM, history: 240 },
@@ -209,8 +211,7 @@ async function start(session: Session) {
       env.LIVE_PROVIDER === 'euler' ? 'euler' : 'connector',
     );
     session.source = source;
-    if (await source.start() && !session.closed) {
-      session.failures = 0;
+    if (await source.start() && !session.closed && !session.retry) {
       session.connectedAt = Date.now();
       notify(session, 'live');
     }
@@ -229,6 +230,8 @@ async function start(session: Session) {
     } else {
       finish(session, 'unavailable', 'Não foi possível confirmar uma LIVE pública nesta conta.');
     }
+  } finally {
+    session.opening = false;
   }
 }
 
@@ -277,7 +280,7 @@ socketServer.on('connection', socket => {
       existing.observers.add(observer);
       updateCoverage(existing);
       socket.emit('monitor:state', existing.state);
-      if (existing.state.status === 'reconnecting' && !existing.retry) scheduleRetry(existing);
+      if (existing.state.status === 'reconnecting' && !existing.retry && !existing.opening) scheduleRetry(existing);
       return;
     }
     const state = freshSnapshot(handle);
@@ -285,7 +288,7 @@ socketServer.on('connection', socket => {
       socket.emit('monitor:state', { ...state, status: 'unavailable', message: 'A integração de dados ao vivo está desativada. Você pode abrir o perfil no TikTok.' });
       return;
     }
-    if (env.LIVE_PROVIDER === 'euler' && !pilotHandles.has('*') && !pilotHandles.has(handle)) {
+    if (env.LIVE_PROVIDER === 'euler' && !pilotHandles.has(handle)) {
       socket.emit('monitor:state', { ...state, status: 'unavailable', message: 'Este perfil está fora do piloto do monitor.' });
       return;
     }
