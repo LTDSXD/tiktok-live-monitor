@@ -2,14 +2,49 @@
 
 Painel web independente para acompanhar transmissões públicas do TikTok em tempo real. O visitante informa um @usuário e acompanha audiência, chat e eventos disponíveis na integração, em modo de leitura.
 
-## Estado do projeto
+---
 
-A interface, o servidor e os testes automatizados estão disponíveis neste repositório. O modo inicial desativa a fonte ao vivo. O modo Euler opera como piloto e aceita somente os perfis configurados pelo operador. Busca pública por qualquer @, reprodução de vídeo e disponibilidade de todos os eventos estão fora da cobertura validada. O botão **Abrir LIVE no TikTok** leva à transmissão original.
+## Estado do Projeto
 
-## 1. Executar no computador
+A interface, o servidor e os testes automatizados estão disponíveis neste repositório.
+- **Modo inicial (`LIVE_PROVIDER=disabled`)**: desativa a conexão ao vivo upstream e permite testar a interface, o tema visual e a resposta do sistema com dados simulados e sem credenciais.
+- **Modo Euler (`LIVE_PROVIDER=euler`)**: opera como piloto gerenciado e aceita somente os perfis configurados em `EULER_PILOT_HANDLES` com chave de API cadastrada.
+- **Modo Conexão Direta (`LIVE_PROVIDER=connector`)**: integração direta experimental via Webcast do TikTok (`tiktok-live-connector`). Sujeita a rate limits de assinatura e bloqueios anti-bot da rede do TikTok.
+- A reprodução de vídeo direto e o bypass de autenticação não fazem parte do escopo; o botão **Abrir LIVE no TikTok** encaminha para a transmissão oficial.
 
-Requisitos: Node.js 24 e npm. No GitHub, use **Code** para copiar a URL do repositório e clone-o. Dentro da pasta clonada, execute:
+---
 
+## 1. Requisitos de Ambiente
+
+- **Node.js 24.x ou superior**: O projeto executa arquivos TypeScript no backend (`apps/server/index.ts`) diretamente via Node.js nativo (type stripping) e utiliza a flag `--env-file-if-exists`. Versões anteriores (como Node 18 ou 20) não suportam essa sintaxe sem loaders adicionais.
+- **npm** (v10 ou superior).
+
+---
+
+## 2. Passo a Passo para Execução Local
+
+### No Windows (PowerShell):
+```powershell
+# 1. Instalar dependências congeladas
+npm ci
+
+# 2. Criar arquivo de configuração de variáveis
+Copy-Item .env.example .env
+
+# 3. Validar tipagem TypeScript
+npm run check
+
+# 4. Compilar o frontend (essencial para que o servidor sirva a interface)
+npm run build
+
+# 5. Executar os testes automatizados
+npm test
+
+# 6. Iniciar o servidor de aplicação
+npm start
+```
+
+### No Linux ou macOS (Bash):
 ```sh
 npm ci
 cp .env.example .env
@@ -19,56 +54,144 @@ npm test
 npm start
 ```
 
-Abra [http://localhost:3080](http://localhost:3080). O modo inicial permite revisar a interface e a resposta de integração desativada. Os testes usam dados simulados para exercitar o painel e o fluxo do servidor sem credenciais.
+Após iniciar, acesse no navegador: [http://localhost:3080](http://localhost:3080).
 
-## 2. Configurar uma fonte para o piloto
+---
 
-Edite o arquivo local `.env`. Configure `LIVE_PROVIDER=euler`, informe a chave do Euler em `EULER_API_KEY` e adicione os perfis definidos para o piloto em `EULER_PILOT_HANDLES`, separados por vírgula. Reinicie o processo após a edição. Use apenas uma modalidade que autorize o acesso e a exibição planejados. [Termos do Euler Stream](https://www.eulerstream.com/terms)
+## 3. Configuração de Provedores (`.env`)
 
-| Variável | Uso |
-| --- | --- |
-| `LIVE_PROVIDER` | `disabled` para avaliar a interface, `euler` para o piloto gerenciado e `connector` para a integração direta experimental. |
-| `EULER_API_KEY` | Credencial técnica mantida no servidor. |
-| `EULER_PILOT_HANDLES` | Lista de perfis do piloto Euler. |
-| `HOST`, `PORT`, `PUBLIC_ORIGIN` | Endereço local, porta e origem HTTP ou HTTPS que o navegador usa. |
-| `MAX_ACTIVE_ROOMS`, `MAX_UPSTREAM_STARTS_PER_DAY` | Limites locais de salas simultâneas e de aberturas de conexões. |
-| `MAX_CHAT_MESSAGES_PER_ROOM`, `MAX_RECENT_EVENTS_PER_ROOM`, `SESSION_IDLE_SECONDS` | Capacidade dos buffers e prazo de descarte de uma sessão sem visitantes. |
+Edite o arquivo `.env` para ajustar o comportamento da fonte de dados:
 
-Para testar a fonte isoladamente, rode `npm run pilot:euler -- @usuario` com um perfil do piloto. O comando observa por até dois minutos e mostra estados e contagens de eventos. Repita com um perfil offline para comparar as respostas.
+```env
+HOST=127.0.0.1
+PORT=3080
+PUBLIC_ORIGIN=http://localhost:3080
 
-## 3. Usar o painel
+# Modos: disabled | connector | euler
+LIVE_PROVIDER=disabled
 
-1. Digite o @ do criador e selecione **Monitorar LIVE**.
-2. Em uma LIVE ativa, consulte espectadores, curtidas, evolução da audiência e chat. Presentes, ranking e batalhas aparecem quando a fonte entrega os dados correspondentes.
-3. Use o filtro do chat, pause a rolagem ou limpe a visualização local. No celular, alterne entre as abas.
-4. Use **Trocar perfil** para voltar à busca. O painel distingue LIVE encerrada, perfil offline, indisponibilidade e limite de capacidade.
+# Configurações do Provedor Euler (necessárias apenas se LIVE_PROVIDER=euler)
+EULER_API_KEY=
+# Perfis autorizados para o piloto (use * para permitir qualquer @ ou separe por vírgula)
+EULER_PILOT_HANDLES=*
 
-As métricas indicam o escopo da observação. Parte dos números corresponde à sessão monitorada e depende da cobertura do fornecedor. O CSV reúne agregados. Consulte as condições do fornecedor antes de disponibilizar exportações a terceiros.
-
-## 4. Hospedar com Docker
-
-```sh
-docker compose config --quiet
-docker compose up -d --build
-curl --fail http://127.0.0.1:3080/api/health
-docker compose logs --tail 50 monitor
+# Limites de capacidade e buffers
+MAX_ACTIVE_ROOMS=3
+MAX_UPSTREAM_STARTS_PER_DAY=80
+MAX_CHAT_MESSAGES_PER_ROOM=200
+MAX_RECENT_EVENTS_PER_ROOM=200
+SESSION_IDLE_SECONDS=30
 ```
 
-A porta local atende em loopback. Para publicação via túnel ou proxy reverso, configure HTTPS e encaminhe a origem para `http://127.0.0.1:3080` com suporte a WebSocket. Defina `PUBLIC_ORIGIN` com o endereço externo exato, reinicie o serviço e valide a página, o endpoint de saúde e uma consulta dentro do piloto. [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
+### Comparativo dos Provedores:
 
-## Estrutura e revisão
+| Provedor | Quando Usar | Requisitos | Comportamento |
+| --- | --- | --- | --- |
+| `disabled` (Padrão) | Avaliar a interface gráfica, layout e fluxos do cliente | Nenhum | Responde que a integração está desativada ao buscar perfis. Não gasta cotas nem realiza chamadas externas. |
+| `connector` | Testes experimentais de conexão direta com o Webcast do TikTok | Nenhum obrigatório (pode usar `signApiKey` se disponível) | Conecta diretamente via WebSocket do TikTok. Pode sofrer bloqueios temporários de IP (HTTP 429 ou `SignatureRateLimitError`) por mecanismos do TikTok. |
+| `euler` | Piloto com conexões estáveis gerenciadas | Conta e chave técnica no [Euler Stream](https://www.eulerstream.com/terms) | Conecta via `wss://ws.eulerstream.com`. Aceita somente perfis listados em `EULER_PILOT_HANDLES`. |
 
-- `apps/web` contém a interface React, os gráficos Recharts e o fundo animado OGL, com modo de movimento reduzido.
-- `apps/server` contém o Fastify, o Socket.IO, as sessões compartilhadas e os adaptadores de leitura.
-- `apps/protocol.ts` reúne os tipos de estados e eventos.
-- `tests` e `scripts` contêm testes automatizados e a ferramenta de diagnóstico do fornecedor.
+Para testar isoladamente o fornecedor Euler via linha de comando:
+```sh
+npm run pilot:euler -- @usuario
+```
 
-| Sintoma | Onde verificar |
-| --- | --- |
-| Integração desativada | Confira `LIVE_PROVIDER` e reinicie o servidor. |
-| Perfil fora do piloto | Confira a lista de perfis da configuração Euler. |
-| Perfil offline | Confirme o estado no TikTok e tente novamente quando houver transmissão. |
-| Servidor desconectado | Confira `PUBLIC_ORIGIN`, HTTPS, WebSocket no proxy e os logs. |
-| Capacidade atingida | Confira as sessões ativas, os limites locais e a cota do fornecedor. |
+---
 
-Leia também [escopo e integrações](PROJECT.md), [arquitetura e métricas](ARCHITECTURE.md), [segurança e privacidade](SECURITY.md) e [variáveis de exemplo](.env.example).
+## 4. Diagnóstico de Problemas: Por que não está funcionando?
+
+Se a aplicação não iniciar ou não responder conforme o esperado, verifique as causas mais frequentes identificadas no diagnóstico do projeto:
+
+### 1. Erro `ERR_MODULE_NOT_FOUND` (ex: `Cannot find package 'socket.io-client'`)
+- **Causa**: As dependências do projeto ainda não foram baixadas na pasta `node_modules`.
+- **Solução**: Execute `npm ci` na raiz do projeto.
+
+### 2. Erro 404 ao acessar `http://localhost:3080`
+- **Causa**: O frontend não foi compilado. O servidor Fastify busca os arquivos estáticos na pasta `dist/`. Se essa pasta não existir, a rota raiz (`/`) retorna 404.
+- **Solução**: Execute `npm run build` antes de iniciar o servidor com `npm start`.
+
+### 3. Mensagem no painel: "A integração de dados ao vivo está desativada"
+- **Causa**: O arquivo `.env` está com `LIVE_PROVIDER=disabled` (ou o arquivo `.env` não foi criado a partir de `.env.example`).
+- **Solução**: No `.env`, altere `LIVE_PROVIDER` para `connector` (conexão direta) ou `euler` (piloto gerenciado) e reinicie o servidor.
+
+### 4. Erro: "Euler requires an API key and at least one pilot profile" ao iniciar
+- **Causa**: `LIVE_PROVIDER=euler` foi selecionado, mas `EULER_API_KEY` está em branco ou `EULER_PILOT_HANDLES` não contém nenhum perfil.
+- **Solução**: Preencha uma chave válida em `EULER_API_KEY` e adicione ao menos um perfil em `EULER_PILOT_HANDLES` (ex: `EULER_PILOT_HANDLES=criadorexemplo`).
+
+### 5. Mensagem no painel: "Este perfil está fora do piloto do monitor"
+- **Causa**: Em modo `LIVE_PROVIDER=euler`, o sistema restringe o acesso aos criadores cadastrados na lista do piloto para não esgotar as cotas da API.
+- **Solução**: Insira o @ do criador na variável `EULER_PILOT_HANDLES` no `.env` e reinicie o servidor.
+
+### 6. Mensagem no painel: "Limite temporário da fonte. Tente novamente mais tarde"
+- **Causa**: Atingimento do limite diário (`MAX_UPSTREAM_STARTS_PER_DAY`), concorrência de salas (`MAX_ACTIVE_ROOMS`) ou resposta HTTP 429 da fonte upstream.
+- **Solução**: Aguarde o período de resfriamento (backoff) ou ajuste os limites no `.env` respeitando a cota da sua chave.
+
+### 7. Erros de sintaxe ao executar `node apps/server/index.ts`
+- **Causa**: Versão do Node.js incompatível (Node.js 18 ou 20).
+- **Solução**: Atualize o Node.js para a versão 24 ou superior (`node -v` deve exibir `v24.x.x`).
+
+---
+
+## 5. Execução em Contêiner Docker
+
+Para executar em ambiente isolado via Docker:
+
+```sh
+# Validar configuração do Compose
+docker compose config --quiet
+
+# Construir imagem e subir serviço
+docker compose up -d --build
+
+# Checar saúde da API
+curl --fail http://127.0.0.1:3080/api/health
+
+# Acompanhar logs de execução
+docker compose logs -f monitor
+```
+
+---
+
+## 6. Arquitetura e Estrutura de Pastas
+
+```text
+tiktok-live-monitor/
+├── apps/
+│   ├── protocol.ts         # Tipos compartilhados de Snapshot, Status e eventos
+│   ├── server/
+│   │   ├── index.ts        # Ponto de entrada Fastify, Socket.IO e gestão de sessões
+│   │   ├── source.ts       # Adaptador unificado (TikTokLiveConnection / EulerConnection)
+│   │   └── euler.ts        # Driver WebSocket para EulerStream
+│   └── web/
+│       ├── main.tsx        # Aplicação React do painel de monitoramento
+│       ├── AudienceChart.tsx # Gráfico de audiência (Recharts) com lazy loading
+│       ├── Ambient.tsx     # Fundo animado com OGL / Shaders e motion safety
+│       └── glass.ts        # Efeitos visuais e componentes de suporte
+├── docs/
+│   ├── README.md           # Índice de documentação adicional
+│   └── TIKTOK_LIVE_CONNECTOR.md # Análise de integração do connector e vídeo HLS
+├── public/                 # Fontes e recursos estáticos
+├── scripts/
+│   └── pilot-euler.mjs     # Script de diagnóstico CLI do provedor Euler
+├── tests/
+│   ├── smoke.mjs           # Testes de integração E2E com Socket.IO e Fastify
+│   ├── pilot-euler.mjs     # Testes unitários do parser de eventos Euler
+│   └── fixtures/           # Mock do connector para testes sem credenciais
+├── ARCHITECTURE.md         # Documento detalhado de arquitetura e métricas
+├── PROJECT.md              # Escopo de produto e plano de pilotos
+└── SECURITY.md             # Políticas de segurança e boas práticas
+```
+
+---
+
+## 7. Validação e Testes
+
+O projeto conta com bateria de testes automatizados com mocks de conectores e teste de fumaça com servidor real:
+
+```sh
+# Executar todos os testes
+npm test
+
+# Executar checagem estática de tipos
+npm run check
+```

@@ -285,7 +285,7 @@ socketServer.on('connection', socket => {
       socket.emit('monitor:state', { ...state, status: 'unavailable', message: 'A integração de dados ao vivo está desativada. Você pode abrir o perfil no TikTok.' });
       return;
     }
-    if (env.LIVE_PROVIDER === 'euler' && !pilotHandles.has(handle)) {
+    if (env.LIVE_PROVIDER === 'euler' && !pilotHandles.has('*') && !pilotHandles.has(handle)) {
       socket.emit('monitor:state', { ...state, status: 'unavailable', message: 'Este perfil está fora do piloto do monitor.' });
       return;
     }
