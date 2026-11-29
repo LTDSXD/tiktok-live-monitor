@@ -29,7 +29,7 @@ void main() {
   gl_FragColor = vec4((vec3(13.,16.,22.)+2.*grain+lavender*violet+mint*jade)/255.,1.);
 }`
 
-export function mountGlass(canvas: HTMLCanvasElement, still: boolean) {
+export function mountGlass(canvas: HTMLCanvasElement) {
   const options = { alpha: false, depth: false, antialias: false, powerPreference: 'low-power' as const }
   if (!canvas.getContext('webgl', options)) return
   const renderer = new Renderer({ canvas, ...options, webgl: 1 })
@@ -59,7 +59,7 @@ export function mountGlass(canvas: HTMLCanvasElement, still: boolean) {
     if (document.hidden || lost) return
     draw()
     last = performance.now()
-    if (!still && !reduce.matches) frame = requestAnimationFrame(tick)
+    if (!reduce.matches) frame = requestAnimationFrame(tick)
   }
   function resize() {
     const w = holder.clientWidth, h = holder.clientHeight

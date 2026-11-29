@@ -2,12 +2,20 @@ services:
   monitor:
     build: .
     restart: unless-stopped
+    mem_limit: 384m
     env_file:
       - path: .env
         required: false
     environment:
       HOST: 0.0.0.0
       PORT: "3080"
+    volumes:
+      - quota:/var/lib/live-monitor
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "127.0.0.1:${PORT:-3080}:3080"
     healthcheck:
@@ -15,3 +23,6 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+volumes:
+  quota:

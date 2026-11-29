@@ -1,6 +1,6 @@
 # Integração TikTok LIVE
 
-O modo `connector` usa o TikTok-Live-Connector 2.5.0 para resolver a sala e ler eventos públicos. A conexão depende de assinatura fornecida por serviço externo. O modo `euler` recebe eventos pelo WebSocket gerenciado do Euler Stream. A chave é uma credencial do servidor. [Documentação do conector](https://github.com/zerodytrash/TikTok-Live-Connector)
+O painel recebe eventos públicos pelo WebSocket gerenciado do Euler Stream. A chave fica no servidor.
 
 ## Estado da integração
 
@@ -9,6 +9,4 @@ O modo `connector` usa o TikTok-Live-Connector 2.5.0 para resolver a sala e ler 
 - Chat, audiência, curtidas e presentes dependem dos eventos entregues pela fonte. Seguidores e compartilhamentos sem amostras aparecem como indisponíveis. O adaptador Euler atual não entrega batalhas PK ao painel.
 - Consulte o [contrato das métricas](../ARCHITECTURE.md) para comparar totais da LIVE com observações da sessão.
 
-## Vídeo
-
-A reprodução no painel está fora do escopo atual. O botão **Abrir LIVE no TikTok** abre a transmissão original. A dependência HLS e o campo opcional em [Snapshot](../apps/protocol.ts) não ativam um player. A configuração de rede permanece descrita em [Segurança](../SECURITY.md).
+O botão **Abrir no TikTok** direciona à transmissão original.

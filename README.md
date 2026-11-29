@@ -8,9 +8,8 @@ Painel web independente para acompanhar transmissões públicas do TikTok em tem
 
 A interface, o servidor e os testes automatizados estão disponíveis neste repositório.
 - **Modo inicial (`LIVE_PROVIDER=disabled`)**: desativa a conexão ao vivo upstream e permite abrir a interface e testar a resposta de integração desativada sem credenciais. Os dados simulados são usados nos testes automatizados.
-- **Modo Euler (`LIVE_PROVIDER=euler`)**: opera como piloto gerenciado e aceita somente os perfis configurados em `EULER_PILOT_HANDLES` com chave de API cadastrada.
-- **Modo Conexão Direta (`LIVE_PROVIDER=connector`)**: integração direta experimental via Webcast do TikTok (`tiktok-live-connector`). Sujeita a rate limits de assinatura e bloqueios anti-bot da rede do TikTok.
-- A reprodução de vídeo direto e o bypass de autenticação não fazem parte do escopo; o botão **Abrir LIVE no TikTok** encaminha para a transmissão oficial.
+- **Modo Euler (`LIVE_PROVIDER=euler`)**: usa uma chave no servidor. Por padrão, o modo piloto aceita somente os perfis de `EULER_PILOT_HANDLES`.
+- O botão **Abrir no TikTok** encaminha para a transmissão oficial.
 
 ---
 
@@ -67,11 +66,13 @@ HOST=127.0.0.1
 PORT=3080
 PUBLIC_ORIGIN=http://localhost:3080
 
-# Modos: disabled | connector | euler
+# Modos: disabled | euler
 LIVE_PROVIDER=disabled
 
-# A chave é obrigatória no modo Euler. O conector direto também pode usá-la para assinatura.
+# A chave é obrigatória no modo Euler.
 EULER_API_KEY=
+# public habilita qualquer @ público quando autorizado pelo fornecedor.
+EULER_PROFILE_ACCESS=pilot
 # Perfis explícitos do piloto, separados por vírgula
 EULER_PILOT_HANDLES=
 
@@ -88,8 +89,7 @@ SESSION_IDLE_SECONDS=30
 | Provedor | Quando Usar | Requisitos | Comportamento |
 | --- | --- | --- | --- |
 | `disabled` (Padrão) | Avaliar a interface gráfica, layout e fluxos do cliente | Nenhum | Responde que a integração está desativada ao buscar perfis. Não gasta cotas nem realiza chamadas externas. |
-| `connector` | Testes experimentais de conexão direta com o Webcast do TikTok | A conexão depende do serviço de assinatura. O projeto encaminha `EULER_API_KEY` quando fornecida. | Conecta diretamente via WebSocket do TikTok. Pode sofrer bloqueios temporários de IP (HTTP 429 ou `SignatureRateLimitError`) por mecanismos do TikTok. |
-| `euler` | Piloto com conexões estáveis gerenciadas | Conta e chave técnica no [Euler Stream](https://www.eulerstream.com/terms) | Conecta via `wss://ws.eulerstream.com`. Aceita somente perfis listados em `EULER_PILOT_HANDLES`. |
+| `euler` | Piloto com conexões estáveis gerenciadas | Conta e chave técnica no [Euler Stream](https://www.eulerstream.com/terms) | Conecta via `wss://ws.eulerstream.com`. Aceita os perfis listados no modo piloto. `EULER_PROFILE_ACCESS=public` habilita qualquer @ público quando autorizado pelo fornecedor. |
 
 Para testar isoladamente o fornecedor Euler via linha de comando:
 ```sh
@@ -112,9 +112,9 @@ Se a aplicação não iniciar ou não responder conforme o esperado, verifique a
 
 ### 3. Mensagem no painel: "A integração de dados ao vivo está desativada"
 - **Causa**: O arquivo `.env` está com `LIVE_PROVIDER=disabled` (ou o arquivo `.env` não foi criado a partir de `.env.example`).
-- **Solução**: No `.env`, altere `LIVE_PROVIDER` para `connector` (conexão direta) ou `euler` (piloto gerenciado) e reinicie o servidor.
+- **Solução**: No `.env`, altere `LIVE_PROVIDER` para `euler` e configure a chave e reinicie o servidor.
 
-### 4. Erro: "Euler requires an API key and at least one explicit pilot profile" ao iniciar
+### 4. Erro: "Euler requires an API key / Euler pilot mode requires at least one explicit pilot profile" ao iniciar
 - **Causa**: `LIVE_PROVIDER=euler` foi selecionado, mas `EULER_API_KEY` está em branco ou `EULER_PILOT_HANDLES` não contém nenhum perfil.
 - **Solução**: Preencha uma chave válida em `EULER_API_KEY` e adicione ao menos um perfil em `EULER_PILOT_HANDLES` (ex: `EULER_PILOT_HANDLES=criadorexemplo`).
 
@@ -133,6 +133,10 @@ Se a aplicação não iniciar ou não responder conforme o esperado, verifique a
 ---
 
 ## 5. Execução em Contêiner Docker
+
+O Compose mantém o contador diário do Euler no volume `quota`, com a data em UTC e o total de solicitações reservadas. A contagem volta a zero na virada do dia UTC. Chat, eventos e métricas ficam em memória enquanto a sessão estiver ativa. O contêiner usa um limite de 384 MiB e rotação de até três arquivos de 10 MiB.
+
+Ao fechar a página, o visitante sai da sessão. Se for o último, a conexão com o Euler é encerrada após `SESSION_IDLE_SECONDS` (30 segundos por padrão), a menos que outro visitante chegue antes. Em caso de queda de internet, a espera começa quando o servidor detecta a desconexão.
 
 Para executar em ambiente isolado via Docker:
 
@@ -160,7 +164,7 @@ tiktok-live-monitor/
 │   ├── protocol.ts         # Tipos compartilhados de Snapshot, Status e eventos
 │   ├── server/
 │   │   ├── index.ts        # Ponto de entrada Fastify, Socket.IO e gestão de sessões
-│   │   ├── source.ts       # Adaptador unificado (TikTokLiveConnection / EulerConnection)
+│   │   ├── source.ts       # Normalização de eventos e ciclo de vida da fonte
 │   │   └── euler.ts        # Driver WebSocket para EulerStream
 │   └── web/
 │       ├── main.tsx        # Aplicação React do painel de monitoramento
@@ -169,14 +173,14 @@ tiktok-live-monitor/
 │       └── glass.ts        # Efeitos visuais e componentes de suporte
 ├── docs/
 │   ├── README.md           # Índice de documentação adicional
-│   └── TIKTOK_LIVE_CONNECTOR.md # Integração do conector e escopo de mídia
+│   └── TIKTOK_LIVE_CONNECTOR.md # Integração do Euler e escopo do painel
 ├── public/                 # Fontes e recursos estáticos
 ├── scripts/
 │   └── pilot-euler.mjs     # Script de diagnóstico CLI do provedor Euler
 ├── tests/
 │   ├── smoke.mjs           # Testes de integração E2E com Socket.IO e Fastify
 │   ├── pilot-euler.mjs     # Testes unitários do parser de eventos Euler
-│   └── fixtures/           # Mock do connector para testes sem credenciais
+│   └── fixtures/           # Simulação do Euler para testes sem credenciais
 ├── ARCHITECTURE.md         # Documento detalhado de arquitetura e métricas
 ├── PROJECT.md              # Escopo de produto e plano de pilotos
 └── SECURITY.md             # Políticas de segurança e boas práticas
@@ -189,6 +193,9 @@ tiktok-live-monitor/
 O projeto conta com bateria de testes automatizados com mocks de conectores e teste de fumaça com servidor real:
 
 ```sh
+# Compilar o frontend que o teste de integração serve
+npm run build
+
 # Executar todos os testes
 npm test
 
@@ -198,6 +205,6 @@ npm run check
 
 ## Verificação em produção
 
-`/api/health` confirma que o processo responde e informa o modo configurado. Verifique o fornecedor com uma consulta a um perfil autorizado. O contador diário de aberturas é local ao processo e reinicia com ele. Atrás de um proxy, visitantes podem compartilhar o limite de conexões aplicado ao endereço TCP.
+`/api/health` confirma que o processo responde e informa o modo configurado e, na imagem Docker, a revisão publicada. Verifique o fornecedor com uma consulta a um perfil autorizado. O Compose persiste a cota diária de acessos ao Euler em um volume. Em execução local, configure `QUOTA_STATE_FILE` para manter a cota entre reinícios. Configure `TRUSTED_CF_PROXY` somente quando o túnel for o ingresso externo exclusivo da origem e o IP TCP do proxy estiver confirmado.
 
 Veja o [índice da documentação](docs/README.md).

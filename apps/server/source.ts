@@ -1,29 +1,12 @@
 import { EulerCapacityError, EulerConnection } from './euler.ts';
 import {
-  ControlEvent, SignatureRateLimitError, TikTokLiveConnection, UserOfflineError, WebcastEvent,
+  ControlEvent, UserOfflineError, WebcastEvent,
 } from 'tiktok-live-connector';
-import type { ClientEventMap, WebcastGotHttpConfig } from 'tiktok-live-connector';
+import type { ClientEventMap } from 'tiktok-live-connector';
 import type { Snapshot } from '../protocol.ts';
 
 type Common = { msgId?: string; createTime?: string };
 type Person = { displayId?: string; nickname?: string; avatarThumb?: unknown };
-
-class PublicLiveConnection extends TikTokLiveConnection {
-  // The upstream declaration loses its EventEmitter inheritance under NodeNext.
-  declare on: <T extends keyof ClientEventMap>(event: T, listener: ClientEventMap[T]) => unknown;
-  protected override setupWebsocket(
-    endpoint: string,
-    parameters: { room_id: string; internal_ext: string; cursor: string; [key: string]: string | undefined },
-    roomId: string,
-  ): Promise<void> {
-    const url = new URL(endpoint);
-    const isTikTok = ['.tiktok.com', '.tiktokv.com', '.tiktokcdn.com', '.tiktokv.us'].some(suffix => url.hostname.endsWith(suffix));
-    if (!isTikTok || url.protocol !== 'wss:' || url.username || url.password || url.port) {
-      throw new Error('Unexpected upstream WebSocket origin');
-    }
-    return super.setupWebsocket(endpoint, parameters, roomId);
-  }
-}
 
 export function boundedText(value: unknown, limit = 100): string | undefined {
   return typeof value === 'string' ? value.trim().slice(0, limit) || undefined : undefined;
@@ -53,8 +36,8 @@ export const imageHosts = [
 
 function avatar(value: unknown): string | undefined {
   const image = record(value);
-  const urls = image.urlList ?? image.url_list;
-  if (!Array.isArray(urls)) return;
+  const links = typeof value === 'string' ? value : Array.isArray(value) ? value : image.urlList ?? image.url_list ?? image.url;
+  const urls = Array.isArray(links) ? links : [links];
   for (const input of urls.slice(0, 5)) {
     if (typeof input !== 'string' || input.length > 1500) continue;
     try {
@@ -65,6 +48,26 @@ function avatar(value: unknown): string | undefined {
       continue;
     }
   }
+}
+
+export async function fetchEulerProfileAvatars(handle: string, key: string): Promise<string[] | undefined> {
+  const endpoint = new URL('/tiktok/users/' + encodeURIComponent(handle) + '/profile', 'https://api.eulerstream.com');
+  const response = await fetch(endpoint, {
+    headers: { 'x-api-key': key },
+    redirect: 'error',
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return;
+  }
+  const profile = record(record(await response.json()).user);
+  if (profile.is_private === true || profile.unique_id !== handle) return;
+  const images = record(profile.avatar);
+  const urls = [images.medium, images.thumb, images.large].flatMap(value =>
+    (Array.isArray(value) ? value.slice(0, 3) : [value]).map(avatar).filter((url): url is string => !!url),
+  );
+  return [...new Set(urls)].slice(0, 4);
 }
 
 function personName(person: Person | undefined): string | undefined {
@@ -92,17 +95,6 @@ export function offline(error: unknown) {
 
 export function retryDelay(error: unknown): number | undefined {
   if (error instanceof EulerCapacityError) return 60_000;
-  if (error instanceof SignatureRateLimitError) {
-    const delay = Math.max(error.retryAfter || 0, (error.resetTime || 0) - Date.now());
-    return delay > 0 ? delay : 900_000;
-  }
-  const response = record(record(error).response);
-  const status = response.statusCode ?? response.status;
-  if (status !== 429) return;
-  const retry = record(response.headers)['retry-after'];
-  const seconds = count(retry);
-  const date = typeof retry === 'string' ? Date.parse(retry) : NaN;
-  return Math.max(1000, seconds !== undefined ? seconds * 1000 : Number.isFinite(date) ? date - Date.now() : 900_000);
 }
 
 export function sourceMemory() {
@@ -124,21 +116,10 @@ export function openSource(
   limits: Limits,
   memory: ReturnType<typeof sourceMemory>,
   callbacks: { change: () => void; closed: () => void; ended: () => void; capacity: () => void; identify: (roomId: string) => boolean },
-  provider: 'connector' | 'euler' = 'connector',
 ) {
-  const direct = provider === 'connector' ? new PublicLiveConnection(handle, {
-    signApiKey: apiKey,
-    processInitialData: false,
-    fetchRoomInfoOnConnect: false,
-    authenticateWs: false,
-    enableExtendedGiftInfo: false,
-    // The connector always supplies its own cookie jar even though it declares this option required.
-    webClientOptions: { timeout: { request: 8000 }, retry: { limit: 0 }, followRedirect: false } as WebcastGotHttpConfig,
-    wsClientOptions: { handshakeTimeout: 8000, followRedirects: false, maxPayload: 2 * 1024 * 1024 },
-  }) : undefined;
-  const euler = provider === 'euler' ? new EulerConnection() : undefined;
-  const connection = (direct ?? euler) as Pick<PublicLiveConnection, 'on'>;
-  euler?.on('eulerCapacity', callbacks.capacity);
+  const euler = new EulerConnection();
+  const connection = euler as { on: <T extends keyof ClientEventMap>(event: T, listener: ClientEventMap[T]) => unknown };
+  euler.on('eulerCapacity', callbacks.capacity);
   let disposed = false;
   let joined = false;
   const { dedup, supporters, completedGroups, messageAuthors, participants } = memory;
@@ -303,71 +284,39 @@ export function openSource(
   });
 
   async function open() {
-    if (euler && apiKey) {
-      return euler.open(handle, apiKey, payload => {
-        if (disposed) return false;
-        const meta = record(payload);
-        const room = record(meta.roomInfo);
-        const raw = record(meta.raw);
-        const owner = record(meta.user);
-        const rawRoom = record(raw.data ?? raw);
-        if (room.isLive === false) throw new UserOfflineError('Offline');
-        const restricted = [rawRoom.is_private, rawRoom.is_paid, rawRoom.is_restricted, record(rawRoom.owner).secret].some(
-          value => value === true || value === 'true' || (count(value) ?? 0) > 0,
-        );
-        const roomId = boundedText(room.id, 40);
-        if (room.isLive !== true || !roomId || !/^\d{1,40}$/.test(roomId) || !Object.keys(rawRoom).length || restricted) {
-          throw new Error('Public active room could not be confirmed');
-        }
-        if (snapshot.roomId && snapshot.roomId !== roomId) {
-          callbacks.ended();
-          return false;
-        }
-        if (!callbacks.identify(roomId)) return false;
-        snapshot.roomId = roomId;
-        snapshot.title = boundedText(rawRoom.title, 160);
-        snapshot.startedAt = typeof room.startTime === 'string' && Number.isFinite(Date.parse(room.startTime))
-          ? Date.parse(room.startTime) : timestamp(room.startTime);
-        snapshot.name = boundedText(owner.nickname);
-        snapshot.avatar = avatar({ urlList: [owner.avatarUrl] });
-        joined = true;
-        return true;
-      });
-    }
-    if (!direct) throw new Error('Source configuration missing');
-    const roomId = await direct.fetchRoomId();
-    if (disposed) return false;
-    if (!/^\d{1,40}$/.test(roomId)) throw new Error('Invalid room ID');
-    if (snapshot.roomId && snapshot.roomId !== roomId) {
-      callbacks.ended();
-      return false;
-    }
-
-    const info = record(await direct.fetchRoomInfo(roomId));
-    if (disposed) return false;
-    const room = record(info.data);
-    if (count(room.status) === 4) throw new UserOfflineError('Offline');
-    const owner = record(room.owner);
-    const restricted = [room.is_private, room.is_paid, room.is_restricted, owner.secret].some(
-      value => value === true || value === 'true' || (count(value) ?? 0) > 0,
-    );
-    if (count(room.status) !== 2 || restricted) throw new Error('Public active room could not be confirmed');
-    if (!callbacks.identify(roomId)) return false;
-    const startedAt = timestamp(room.create_time);
-    const title = boundedText(room.title, 160);
-    const name = boundedText(owner.nickname);
-    const profileImage = avatar(owner.avatar_thumb);
-
-    await direct.connect(roomId);
-    if (disposed) return false;
-    if (direct.roomId !== roomId) throw new Error('Room changed during connection');
-    joined = true;
-    snapshot.startedAt = startedAt;
-    snapshot.title = title;
-    snapshot.name = name;
-    snapshot.avatar = profileImage;
-    snapshot.roomId = roomId;
-    return true;
+    if (!apiKey) throw new Error('Source configuration missing');
+    return euler.open(handle, apiKey, payload => {
+      if (disposed) return false;
+      const meta = record(payload);
+      const room = record(meta.roomInfo);
+      const raw = record(meta.raw);
+      const owner = record(meta.user);
+      const rawRoom = record(raw.data ?? raw);
+      if (room.isLive === false) throw new UserOfflineError('Offline');
+      const restricted = [rawRoom.is_private, rawRoom.is_paid, rawRoom.is_restricted, record(rawRoom.owner).secret].some(
+        value => value === true || value === 'true' || (count(value) ?? 0) > 0,
+      );
+      const roomId = boundedText(room.id, 40);
+      if (room.isLive !== true || !roomId || !/^\d{1,40}$/.test(roomId) || !Object.keys(rawRoom).length || restricted) {
+        throw new Error('Public active room could not be confirmed');
+      }
+      if (snapshot.roomId && snapshot.roomId !== roomId) {
+        callbacks.ended();
+        return false;
+      }
+      if (!callbacks.identify(roomId)) return false;
+      snapshot.roomId = roomId;
+      snapshot.title = boundedText(rawRoom.title, 160);
+      snapshot.startedAt = typeof room.startTime === 'string' && Number.isFinite(Date.parse(room.startTime))
+        ? Date.parse(room.startTime) : timestamp(room.startTime);
+      snapshot.name = boundedText(owner.nickname);
+      const rawOwner = record(rawRoom.owner);
+      snapshot.avatar ??= avatar(rawOwner.avatar_thumb) ?? avatar(owner.avatarUrl);
+      const likes = count(record(rawRoom.stats).like_count);
+      if (likes !== undefined && snapshot.metrics.likes === undefined) snapshot.metrics.likes = likes;
+      joined = true;
+      return true;
+    });
   }
 
   let opening: Promise<boolean> | undefined;
@@ -381,9 +330,8 @@ export function openSource(
       disposed = true;
       joined = false;
       closing ??= (async () => {
-        euler?.close();
+        euler.close();
         await opening?.catch(() => false);
-        await direct?.disconnect().catch(() => {});
       })();
       return closing;
     },

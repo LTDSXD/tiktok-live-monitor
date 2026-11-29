@@ -6,9 +6,11 @@ export type Snapshot = {
   title?: string;
   name?: string;
   avatar?: string;
+  avatarAlternates?: string[];
   roomId?: string;
   startedAt?: number;
   observedAt: number;
+  connectionMs?: number;
   metrics: {
     viewers?: number;
     peakViewers?: number;
@@ -27,6 +29,5 @@ export type Snapshot = {
   events: { id: string; at: number; label: string; detail?: string; image?: string }[];
   supporters?: { user: string; gifts: number; diamonds?: number }[];
   battle?: { participants: { user: string; score?: number; avatar?: string }[]; endsAt?: number; status?: string; result?: string };
-  hlsUrl?: string;
   message?: string;
 };

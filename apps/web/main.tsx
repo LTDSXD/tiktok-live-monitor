@@ -1,10 +1,12 @@
+import { applyUpdate, type SnapshotUpdate } from '../updates.ts'
+import { normalizeHandle, validHandle } from '../handle.ts'
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Activity, ArrowDownToLine, ArrowRight, AudioLines, ChartNoAxesCombined,
-  CircleHelp, ExternalLink, Gift, Heart, MessageCircle, Pause, Play,
+  Activity, ArrowDownToLine, ArrowRight, ChartNoAxesCombined,
+  ChevronRight, CircleHelp, Ellipsis, ExternalLink, Gift, Heart, MessageCircle, Pause, Play,
   Radio, Search, Share2, ShieldCheck, Sparkles, Swords, Trash2, UserPlus,
-  Users, Wifi, X,
+  Users, X,
 } from 'lucide-react'
 import { io } from 'socket.io-client'
 import { LazyMotion, domAnimation, useReducedMotion } from 'motion/react'
@@ -21,14 +23,8 @@ const clockFormat = new Intl.DateTimeFormat('pt-BR', { timeStyle: 'short' })
 const formatNumber = (value: number | null | undefined) => value == null ? '—' : numberFormat.format(value)
 const formatClock = (value: number) => clockFormat.format(new Date(value))
 
-type Tab = 'overview' | 'chat' | 'events'
+type Tab = 'overview' | 'chat' | 'session' | 'events'
 
-function Brand({ onReset }: { onReset: () => void }) {
-  return <button className="brand" onClick={onReset} aria-label="Voltar para a busca">
-    <span className="brand-icon"><AudioLines size={24} aria-hidden="true" /></span>
-    <span><strong>LIVE Monitor</strong><small>TikTok</small></span>
-  </button>
-}
 
 function PanelHeading({ icon, title, action }: { icon: ReactNode, title: string, action?: ReactNode }) {
   return <header className="panel-heading">
@@ -47,26 +43,31 @@ function MetricCard({ icon, label, value, scope }: {
   </section>
 }
 
-function ProfileImage({ url, className, name, portrait = false }: {
-  url?: string, className: string, name?: string, portrait?: boolean,
+function ProfileImage({ url, alternates, onUnavailable, className, name, portrait = false }: {
+  url?: string, alternates?: string[], onUnavailable?: () => void, className: string, name?: string, portrait?: boolean,
 }) {
-  const [failedUrl, setFailedUrl] = useState<string>()
+  const [failedUrls, setFailedUrls] = useState<string[]>([])
+  const candidates = [url, ...(alternates ?? [])].filter((link): link is string => !!link?.startsWith('https://'))
+  const image = candidates.find(link => !failedUrls.includes(link))
   const words = name?.trim().replace(/^@/, '').split(/[\s._-]+/u).filter(Boolean) ?? []
   const initials = words.length > 1
     ? [words[0], words[words.length - 1]].map(word => Array.from(word)[0]).join('')
     : Array.from(words[0] ?? '').slice(0, 2).join('')
-  if (!url?.startsWith('https://') || failedUrl === url) {
+  if (!image) {
     return <span className={`${className} avatar-fallback`}
       role={portrait ? 'img' : undefined} aria-label={portrait ? `Foto indisponível para ${name}` : undefined}
       aria-hidden={portrait ? undefined : true}>
       {initials.toLocaleUpperCase('pt-BR') || <Users size={16} />}
     </span>
   }
-  return <img className={className} src={url} alt={portrait ? `Foto de ${name}` : ''}
-    referrerPolicy="no-referrer" loading={portrait ? 'eager' : 'lazy'} onError={() => setFailedUrl(url)} />
+  return <img key={image} className={className} src={image} alt={portrait ? `Foto de ${name}` : ''}
+    referrerPolicy="no-referrer" loading={portrait ? 'eager' : 'lazy'} onError={() => {
+      setFailedUrls(previous => [...previous.slice(-7), image])
+      if (candidates.every(link => link === image || failedUrls.includes(link))) onUnavailable?.()
+    }} />
 }
 
-function ChatPanel({ chat }: { chat: Snapshot['chat'] }) {
+function ChatPanel({ chat, selected }: { chat: Snapshot['chat'], selected: boolean }) {
   const [filter, setFilter] = useState('')
   const [paused, setPaused] = useState(false)
   const [cleared, setCleared] = useState<Set<string>>(() => new Set())
@@ -77,11 +78,10 @@ function ChatPanel({ chat }: { chat: Snapshot['chat'] }) {
 
   useEffect(() => {
     if (!paused && feed.current) feed.current.scrollTop = feed.current.scrollHeight
-  }, [paused, chat, term])
+  }, [paused, chat, term, selected])
 
   return <section className="chat-panel">
-    <PanelHeading icon={<MessageCircle size={20} />} title="Chat ao vivo" action={<span className="chat-caption">Comentários públicos (somente leitura)</span>} />
-    <details className="chat-options"><summary>Opções do chat</summary>
+    <PanelHeading icon={<MessageCircle size={20} />} title="Chat ao vivo" action={<span className="chat-caption">Somente leitura</span>} />
     <div className="chat-tools">
       <label className="chat-filter">
         <Search size={15} aria-hidden="true" />
@@ -97,7 +97,6 @@ function ChatPanel({ chat }: { chat: Snapshot['chat'] }) {
         <Trash2 size={16} />
       </button>
     </div>
-    </details>
     <div className="chat-log" role="log" aria-label="Comentários recebidos" aria-live="off" ref={feed} tabIndex={0}>
       {visible.length === 0 && <p className="empty-state">{term ? 'Nenhum comentário encontrado.' : 'Aguardando comentários.'}</p>}
       {visible.map(message => <article className="chat-message" key={message.id}>
@@ -181,16 +180,34 @@ function weightedAudience(history: Snapshot['history']) {
   return duration > 0 ? total / duration : undefined
 }
 
-function Dashboard({ snapshot, onReset }: { snapshot: Snapshot, onReset: () => void }) {
+function Dashboard({ snapshot, onReset, onAvatarUnavailable }: { snapshot: Snapshot, onReset: () => void, onAvatarUnavailable: () => void }) {
   const [tab, setTab] = useState<Tab>('overview')
-  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 760px)').matches)
+  const [actionsOpen, setActionsOpen] = useState(false)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const actionsRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const media = window.matchMedia('(max-width: 760px)')
-    const update = () => setCompact(media.matches)
-    media.addEventListener('change', update)
-    update()
-    return () => media.removeEventListener('change', update)
-  }, [])
+    if (!actionsOpen) return
+    function dismiss(event: Event) {
+      const target = event.target
+      if (target instanceof Node && !actionsRef.current?.contains(target) && !toggleRef.current?.contains(target)) {
+        setActionsOpen(false)
+      }
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setActionsOpen(false)
+        toggleRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [actionsOpen])
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000)
@@ -202,10 +219,10 @@ function Dashboard({ snapshot, onReset }: { snapshot: Snapshot, onReset: () => v
   const minutes = (metrics.observedSeconds ?? 0) / 60
   const commentsPerMinute = minutes >= 1 ? metrics.comments / minutes : undefined
   const rows = [
-    { key: 'audiencia', label: 'Espectadores', icon: <Users size={17} />, value: metrics.viewers, scope: 'Última amostra' },
+    { key: 'audiencia', label: 'Espectadores', icon: <Users size={17} />, value: metrics.viewers, scope: snapshot.status === 'live' ? 'Contagem ao vivo' : 'Última contagem' },
     { key: 'curtidas', label: 'Curtidas', icon: <Heart size={17} />, value: metrics.likes, scope: 'Total da LIVE' },
     { key: 'comentarios', label: 'Comentários', icon: <MessageCircle size={17} />, value: metrics.comments, scope: observed },
-    { key: 'presentes', label: 'Presentes', icon: <Gift size={17} />, value: metrics.gifts, scope: observed },
+    { key: 'presentes', label: 'Presentes recebidos', icon: <Gift size={17} />, value: metrics.gifts, scope: observed },
     { key: 'diamantes', label: 'Diamantes', icon: <Sparkles size={17} />, value: metrics.diamonds, scope: observed },
     { key: 'seguidores', label: 'Novos seguidores', icon: <UserPlus size={17} />, value: metrics.follows, scope: observed },
     { key: 'compartilhamentos', label: 'Compartilhamentos', icon: <Share2 size={17} />, value: metrics.shares, scope: observed },
@@ -226,61 +243,90 @@ function Dashboard({ snapshot, onReset }: { snapshot: Snapshot, onReset: () => v
   }
 
   const displayName = snapshot.name || `@${snapshot.handle}`
-  return <main className="editorial-dashboard">
-    <aside className="editorial-profile">
+  function openPreview(destination: 'chat' | 'events') {
+    setTab(destination)
+    document.getElementById(`nav-${destination}`)?.focus()
+  }
+  const latestComment = snapshot.chat.at(-1)
+  const latestEvent = snapshot.events.at(-1)
+  return <main className="editorial-dashboard" data-mobile-tab={tab}>
+    <header className="editorial-profile">
       <div className="profile-card">
-        <ProfileImage url={snapshot.avatar} name={snapshot.name || snapshot.handle} className="editorial-portrait" portrait />
+        <ProfileImage url={snapshot.avatar} alternates={snapshot.avatarAlternates} onUnavailable={onAvatarUnavailable} name={snapshot.name || snapshot.handle} className="editorial-portrait" portrait />
         <div className="profile-identity">
-          <h2>{displayName}</h2>
-          {snapshot.name && <p className="profile-handle">@{snapshot.handle}</p>}
-          <span className="profile-status" data-status={snapshot.status}><Radio size={16} />{statusLabels[snapshot.status]}</span>
-          <a className="profile-link" target="_blank" rel="noreferrer" href={officialLink(snapshot.handle)}><ExternalLink size={15} />Abrir no TikTok</a>
+          <h1>{displayName}</h1>
+          <div className="profile-meta">
+            {snapshot.name && <span className="profile-handle">@{snapshot.handle}</span>}
+            <span className="profile-status" data-status={snapshot.status}>
+              <Radio size={15} />{statusLabels[snapshot.status]}
+              {snapshot.status === 'live' && snapshot.startedAt != null && ` · ${formatDuration(now - snapshot.startedAt)}`}
+            </span>
+          </div>
+          {snapshot.title && <p className="profile-title">{snapshot.title}</p>}
         </div>
       </div>
-      <details className="session-details" open>
-        <summary>Detalhes da sessão</summary>
-        <dl>
-          <div><dt>Início da LIVE</dt><dd>{snapshot.startedAt != null ? formatClock(snapshot.startedAt) : 'Indisponível'}</dd></div>
-          <div><dt>Tempo de LIVE</dt><dd>{snapshot.startedAt != null ? formatDuration(now - snapshot.startedAt) : 'Indisponível'}</dd></div>
-          <div><dt>Monitoramento</dt><dd>{formatDuration(now - snapshot.observedAt)}</dd></div>
-        </dl>
-      </details>
-      <div className="session-actions">
+      <button ref={toggleRef} type="button" className="mobile-actions-toggle" aria-label="Ações da LIVE"
+        aria-expanded={actionsOpen} aria-controls="session-actions" onClick={() => setActionsOpen(open => !open)}>
+        <Ellipsis size={22} aria-hidden="true" />
+      </button>
+      <div id="session-actions" ref={actionsRef} className="session-actions" data-mobile-open={actionsOpen}
+        onClick={() => {
+          if (actionsOpen) {
+            setActionsOpen(false)
+            toggleRef.current?.focus()
+          }
+        }}>
         <button type="button" onClick={onReset}><Search size={15} />Trocar perfil</button>
+        <a target="_blank" rel="noreferrer" href={officialLink(snapshot.handle)}><ExternalLink size={15} />Abrir no TikTok</a>
         <button type="button" onClick={exportCSV}><ArrowDownToLine size={15} />Exportar CSV</button>
       </div>
-    </aside>
+    </header>
+    <div className="headline-metrics"><h2 className="pulse-label"><Activity size={20} />Pulso da LIVE</h2>{rows.slice(0, 3).map(({ key, ...row }) =>
+      <MetricCard key={key} {...row} scope={key === 'comentarios' ? 'Nesta sessão' : row.scope} />)}</div>
+    {snapshot.status === 'reconnecting' && <p className="report-alert" role="status">Reconectando. Exibindo as últimas informações recebidas.</p>}
+    <div className="report-overview" id="panel-overview">
+      <Suspense fallback={<section className="chart-panel"><p className="empty-state">Carregando gráfico…</p></section>}>
+        <AudienceChart history={snapshot.history} now={now} summary={{ peak: metrics.peakViewers, average, joins: metrics.joins }} />
+      </Suspense>
+    </div>
+    <div className="mobile-overview-preview">
+      <button className="mobile-preview-row" type="button" onClick={() => openPreview('chat')}>
+        <MessageCircle aria-hidden="true" size={20} />
+        <span><strong>Último comentário</strong><small>{latestComment ? `${latestComment.user} · ${latestComment.text}` : 'Aguardando comentários.'}</small></span>
+        <ChevronRight aria-hidden="true" size={16} />
+      </button>
+      <button className="mobile-preview-row" type="button" onClick={() => openPreview('events')}>
+        <Radio aria-hidden="true" size={20} />
+        <span><strong>Último evento</strong><small>{latestEvent ? [latestEvent.label, latestEvent.detail].filter(Boolean).join(' · ') : 'Aguardando eventos.'}</small></span>
+        <ChevronRight aria-hidden="true" size={16} />
+      </button>
+    </div>
     <div className="editorial-report" data-tab={tab}>
-      <header className="report-title">
-        <h1>LIVE de {displayName}</h1>
-        <p>{snapshot.title && <span>{snapshot.title}</span>}
-          <span>{snapshot.startedAt != null ? `Ao vivo há ${formatDuration(now - snapshot.startedAt)}` : `Monitorando há ${formatDuration(now - snapshot.observedAt)}`}</span>
-        </p>
-      </header>
-      {snapshot.status === 'reconnecting' && <p className="report-alert" role="status">Reconectando. Exibindo as últimas informações recebidas.</p>}
-      <nav className="report-tabs" aria-label="Visualização do painel">
-        {([['overview', 'Resumo'], ['chat', 'Chat'], ['events', 'Eventos']] as const).map(([value, label]) =>
-          <button type="button" aria-pressed={tab === value} onClick={() => setTab(value)} key={value}>{label}</button>)}
-      </nav>
-      <div className="report-overview">
-        <div className="headline-metrics">{rows.slice(0, 3).map(({ key, ...row }) =>
-          <MetricCard key={key} {...row} scope={key === 'comentarios' ? 'Nesta sessão' : row.scope} />)}</div>
-        <Suspense fallback={<section className="chart-panel"><p className="empty-state">Carregando gráfico…</p></section>}>
-          {(!compact || tab === 'overview') && <AudienceChart history={snapshot.history} now={now} />}
-        </Suspense>
+      <div className="report-chat" id="panel-chat"><ChatPanel chat={snapshot.chat} selected={tab === 'chat'} /></div>
+      <div className="report-secondary" id="panel-session" role="region" aria-label="Sessão monitorada" tabIndex={0}>
+        <section className="additional-metrics">
+          <PanelHeading icon={<Activity size={20} />} title="Métricas da sessão" />
+          <div className="secondary-metrics">{rows.filter(row => ['presentes', 'diamantes', 'seguidores', 'compartilhamentos', 'inscricoes', 'comentarios_por_minuto'].includes(row.key))
+            .map(({ key, ...row }) => <MetricCard key={key} {...row} scope="Nesta sessão" />)}</div>
+        </section>
+        <section className="session-details">
+          <h2>Detalhes da sessão</h2>
+          <dl>
+            <div><dt>Início da LIVE</dt><dd>{snapshot.startedAt != null ? formatClock(snapshot.startedAt) : 'Indisponível'}</dd></div>
+            <div><dt>Monitoramento</dt><dd>{formatDuration(now - snapshot.observedAt)}</dd></div>
+            {snapshot.connectionMs !== undefined && <div><dt>Tempo de conexão</dt><dd>{formatNumber(snapshot.connectionMs / 1000)} s</dd></div>}
+          </dl>
+        </section>
       </div>
-      <div className="report-chat"><ChatPanel chat={snapshot.chat} /></div>
-      <div className="report-secondary">
-        <details className="additional-metrics">
-          <summary>Mais métricas da sessão</summary>
-          <div className="secondary-metrics">{rows.slice(3).map(({ key, ...row }) => <MetricCard key={key} {...row} />)}</div>
-        </details>
-      </div>
-      <div className="report-events">
+      <div className="report-events" id="panel-events" role="region" aria-label="Eventos e apoiadores" tabIndex={0}>
         {snapshot.battle && <BattlePanel battle={snapshot.battle} now={now} />}
         <EventsPanel snapshot={snapshot} />
       </div>
     </div>
+    <nav className="report-tabs" aria-label="Visualização do painel">
+      {([['overview', 'Resumo', ChartNoAxesCombined], ['chat', 'Chat', MessageCircle], ['session', 'Sessão', Activity], ['events', 'Eventos', Radio]] as const).map(([value, label, Icon]) =>
+        <button type="button" id={`nav-${value}`} aria-controls={`panel-${value}`} aria-pressed={tab === value} onClick={() => setTab(value)} key={value}><Icon size={20} aria-hidden="true" />{label}</button>)}
+    </nav>
   </main>
 }
 
@@ -288,16 +334,14 @@ function officialLink(handle: string) {
   return `https://www.tiktok.com/@${encodeURIComponent(handle)}/live`
 }
 
-const handlePattern = /^[a-z0-9_.]{2,24}$/
-function normalize(value: string) { return value.trim().replace(/^@/, '').toLowerCase() }
 
 function App() {
   const reduceMotion = useReducedMotion()
   const [value, setValue] = useState('')
   const [snapshot, setSnapshot] = useState<Snapshot>()
-  const [transportReady, setTransportReady] = useState(false)
   const [pending, setPending] = useState(false)
   const [feedback, setFeedback] = useState('')
+  const [handleError, setHandleError] = useState('')
   const socketRef = useRef<ReturnType<typeof io> | null>(null)
   const active = useRef('')
   const requestNumber = useRef(0)
@@ -315,14 +359,12 @@ function App() {
   }
 
   useEffect(() => {
-    const socket = io({ autoConnect: false })
+    const socket = io({ autoConnect: false, auth: { incremental: true } })
     socketRef.current = socket
     socket.on('connect', () => {
-      setTransportReady(true)
       if (active.current) subscribe(socket, active.current)
     })
     const onDisconnect = () => {
-      setTransportReady(false)
       setPending(false)
       setSnapshot(current => current?.status === 'live' ? { ...current, status: 'reconnecting' } : current)
     }
@@ -335,28 +377,40 @@ function App() {
       setFeedback('')
       if (incoming.status === 'ended') active.current = ''
     })
+    socket.on('monitor:update', (incoming: SnapshotUpdate) => {
+      if (incoming.handle !== active.current) return
+      setSnapshot(current => current?.handle === incoming.handle ? applyUpdate(current, incoming) : current)
+    })
     socket.connect()
     return () => { socket.removeAllListeners(); socket.disconnect(); socketRef.current = null }
   }, [])
 
-  function reset() {
+  function clearCurrent() {
     requestNumber.current++
+    const socket = socketRef.current
+    if (active.current && socket?.connected) socket.emit('monitor:leave')
     active.current = ''
-    socketRef.current?.emit('monitor:leave')
     setPending(false)
     setSnapshot(undefined)
     setFeedback('')
+    setHandleError('')
+  }
+
+  function reset() {
+    clearCurrent()
     requestAnimationFrame(() => fieldRef.current?.focus())
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const handle = normalize(value)
-    if (!handlePattern.test(handle) || handle.endsWith('.')) {
-      setFeedback('Informe um @usuário válido, usando letras, números, pontos ou sublinhados.')
-      fieldRef.current?.focus()
+    const handle = normalizeHandle(value)
+    if (!validHandle(handle)) {
+      reset()
+      setHandleError(handle ? 'Use de 1 a 24 letras, números, pontos ou sublinhados. O usuário não pode começar nem terminar em ponto.'
+        : 'Digite o @usuário de quem está ao vivo.')
       return
     }
+    setHandleError('')
     active.current = handle
     setSnapshot(undefined)
     const socket = socketRef.current
@@ -366,31 +420,35 @@ function App() {
 
   const visibleDashboard = snapshot && (snapshot.status === 'live' ||
     (snapshot.status === 'reconnecting' && !!snapshot.roomId))
-  const checkedHandle = snapshot?.handle || (handlePattern.test(normalize(value)) ? normalize(value) : '')
+  const checkedHandle = snapshot?.handle || (validHandle(normalizeHandle(value)) ? normalizeHandle(value) : '')
   const status = snapshot?.status
   const statusText = feedback || (snapshot && (snapshot.message ?? statusLabels[snapshot.status]))
 
   return <>
-    <Ambient mode={visibleDashboard ? 'monitor' : pending || status === 'connecting' ? 'search' : 'idle'} />
+    <Ambient />
     <div className="app-shell" data-view={visibleDashboard ? 'dashboard' : 'entry'}>
-      <header className="topbar">
-        <Brand onReset={reset} />
-        <span className="status-pill" data-ready={transportReady}>
-          <Wifi size={15} aria-hidden="true" />{transportReady ? 'Servidor conectado' : 'Conectando ao servidor'}
-        </span>
-      </header>
-      {visibleDashboard ? <Dashboard key={snapshot.roomId ?? snapshot.handle} snapshot={snapshot} onReset={reset} /> :
+      {visibleDashboard ? <Dashboard key={snapshot.roomId ?? snapshot.handle} snapshot={snapshot} onReset={reset} onAvatarUnavailable={() => socketRef.current?.emit('monitor:refresh-avatar')} /> :
         <main className="hero">
           <LazyMotion features={domAnimation}><m.section className="editorial-intro" initial={reduceMotion ? false : { opacity: 0.6, y: 10 }}
             animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: 'easeOut' }}>
             <h1>Acompanhe a <em>LIVE.</em></h1>
             <p className="hero-caption">Audiência e chat em tempo real. Entre com o @ de quem está ao vivo.</p>
-            <form className="search-form" onSubmit={submit}>
+            <form className="search-form" data-invalid={Boolean(handleError)} onSubmit={submit}>
               <div className="search-field">
-                <span aria-hidden="true">@</span>
+                {!value.trimStart().startsWith('@') && <span aria-hidden="true">@</span>}
                 <input ref={fieldRef} name="handle" aria-label="Usuário do TikTok" autoCapitalize="off"
+                  aria-invalid={handleError ? true : undefined} aria-describedby={handleError ? 'handle-error' : undefined}
                   autoComplete="off" spellCheck={false} maxLength={26} value={value}
-                  placeholder="usuário do TikTok" onChange={event => { setValue(event.target.value); setFeedback('') }} />
+                  placeholder="usuário do TikTok" onChange={event => {
+                    const next = event.target.value
+                    if ((active.current || snapshot) && normalizeHandle(next) !== (active.current || snapshot?.handle)) {
+                      clearCurrent()
+                    } else {
+                      setHandleError('')
+                      setFeedback('')
+                    }
+                    setValue(next)
+                  }} />
                 {value && <button type="button" className="icon-button" aria-label="Apagar usuário" onClick={() => {
                   reset()
                   setValue('')
@@ -400,6 +458,7 @@ function App() {
                 {pending ? 'Consultando…' : 'Monitorar LIVE'} <ArrowRight size={18} />
               </button>
             </form>
+            <p id="handle-error" className="search-error" role="alert">{handleError}</p>
             {statusText && <p className="feedback" role="status" data-status={status}><CircleHelp size={16} />{statusText}</p>}
             {!!checkedHandle && status && ['offline', 'ended', 'unavailable', 'capacity'].includes(status) &&
               <a className="secondary-button source-link" target="_blank" rel="noreferrer" href={officialLink(checkedHandle)}>
@@ -407,7 +466,6 @@ function App() {
               </a>}
           </m.section></LazyMotion>
         </main>}
-      <footer className="page-footer">LIVE Monitor é um projeto independente, sem vínculo oficial com o TikTok.</footer>
     </div>
   </>
 }

@@ -1,4 +1,8 @@
-import { existsSync } from 'node:fs';
+import { createUpdate } from '../updates.ts';
+import { isIP } from 'node:net';
+import { normalizeHandle, validHandle } from '../handle.ts';
+import { createQuota } from './quota.ts';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import fastify from 'fastify';
 import helmet from '@fastify/helmet';
@@ -6,14 +10,17 @@ import serveStatic from '@fastify/static';
 import { Server } from 'socket.io';
 import { z } from 'zod';
 import type { Snapshot, Status } from '../protocol.ts';
-import { freshSnapshot, imageHosts, offline, openSource, retryDelay, sourceMemory } from './source.ts';
+import { fetchEulerProfileAvatars, freshSnapshot, imageHosts, offline, openSource, retryDelay, sourceMemory } from './source.ts';
 
 const env = z.object({
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3080),
   PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).optional(),
-  LIVE_PROVIDER: z.enum(['disabled', 'connector', 'euler']).default('disabled'),
+  LIVE_PROVIDER: z.enum(['disabled', 'euler']).default('disabled'),
+  QUOTA_STATE_FILE: z.string().min(1).optional(),
+  TRUSTED_CF_PROXY: z.string().refine(value => isIP(value) !== 0).optional(),
   EULER_API_KEY: z.string().optional(),
+  EULER_PROFILE_ACCESS: z.enum(['pilot', 'public']).default('pilot'),
   EULER_PILOT_HANDLES: z.string().default(''),
   MAX_UPSTREAM_STARTS_PER_DAY: z.coerce.number().int().min(1).max(1500).default(80),
   MAX_ACTIVE_ROOMS: z.coerce.number().int().min(1).max(25).default(3),
@@ -23,11 +30,30 @@ const env = z.object({
 }).parse(process.env);
 
 const pilotHandles = new Set(env.EULER_PILOT_HANDLES.split(',').map(handle => handle.trim().replace(/^@/, '').toLowerCase()).filter(Boolean));
-if (env.LIVE_PROVIDER === 'euler' && (!env.EULER_API_KEY?.trim() || !pilotHandles.size || pilotHandles.has('*'))) {
-  throw new Error('Euler requires an API key and at least one explicit pilot profile');
+if (env.LIVE_PROVIDER === 'euler') {
+  if (!env.EULER_API_KEY?.trim()) throw new Error('Euler requires an API key');
+  if (env.EULER_PROFILE_ACCESS === 'pilot' && (!pilotHandles.size || pilotHandles.has('*'))) {
+    throw new Error('Euler pilot mode requires at least one explicit pilot profile');
+  }
 }
 
 const app = fastify({ logger: false });
+const quota = createQuota(env.MAX_UPSTREAM_STARTS_PER_DAY, env.QUOTA_STATE_FILE);
+const revisionFile = new URL('../../revision.txt', import.meta.url);
+const revision = existsSync(revisionFile) ? readFileSync(revisionFile, 'utf8').trim() : undefined;
+
+function operationalLog(event: string, fields: Record<string, string | number> = {}) {
+  process.stdout.write(JSON.stringify({ at: new Date().toISOString(), event, ...fields }) + '\n');
+}
+
+function reserveQuota(now: number) {
+  try {
+    return quota.reserve(now);
+  } catch {
+    operationalLog('quota_storage_error');
+    return false;
+  }
+}
 await app.register(helmet, {
   contentSecurityPolicy: {
     directives: {
@@ -52,22 +78,25 @@ const socketServer = new Server(app.server, {
     const localPort = listening && typeof listening !== 'string' ? listening.port : env.PORT;
     const localOrigins = ['localhost', '127.0.0.1', '[::1]'].map(host => 'http://' + host + ':' + localPort);
     const permitted = !provided || provided === origin.origin || (loopback && localOrigins.includes(provided));
-    const address = request.socket.remoteAddress ?? '';
+    const peer = (request.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
+    const forwarded = request.headers['cf-connecting-ip'];
+    const address = peer === env.TRUSTED_CF_PROXY && typeof forwarded === 'string' && isIP(forwarded)
+      ? forwarded : peer;
     const attempts = (connectionsByAddress.get(address) ?? [])
       .filter(at => Date.now() - at < 60_000);
     if (!permitted || socketServer.engine.clientsCount >= 150 || attempts.length >= 100) {
       callback('Connection limit', false);
       return;
     }
-    if (connectionsByAddress.size >= 2000) connectionsByAddress.delete(connectionsByAddress.keys().next().value!);
+    if (!connectionsByAddress.has(address) && connectionsByAddress.size >= 2000) connectionsByAddress.delete(connectionsByAddress.keys().next().value!);
     connectionsByAddress.set(address, [...attempts, Date.now()]);
     callback(null, true);
   },
 });
 
 const connectionsByAddress = new Map<string, number[]>();
-const handleSchema = z.string().max(35).trim().transform(value => value.replace(/^@/, '').toLowerCase())
-  .pipe(z.string().min(1).max(24).regex(/^[a-z0-9_](?:[a-z0-9_.]*[a-z0-9_])?$/));
+const handleSchema = z.string().max(35).transform(normalizeHandle).refine(validHandle);
+socketServer.engine.on('headers', headers => { headers['cache-control'] = 'no-store'; });
 
 type Observer = (snapshot: Snapshot, reliable: boolean) => void;
 type Source = ReturnType<typeof openSource>;
@@ -81,6 +110,7 @@ type Session = {
   upstreamRoomId?: string;
   failures: number;
   opening?: boolean;
+  avatarLookupAt?: number;
   memory: ReturnType<typeof sourceMemory>;
   connectedAt?: number;
   coveredMs: number;
@@ -91,7 +121,6 @@ const sessions = new Map<string, Session>();
 const upstreamRooms = new Map<string, Session>();
 const recentOffline = new Map<string, number>();
 const upstreamStarts: number[] = [];
-let dailyStarts = { day: '', count: 0 };
 let cooldownUntil = 0;
 
 function updateCoverage(session: Session) {
@@ -109,10 +138,14 @@ function schedulePublish(session: Session) {
   session.publish = setTimeout(() => {
     session.publish = undefined;
     broadcast(session, false);
-  }, 750);
+  }, 200);
 }
 
 function notify(session: Session, status: Status, message?: string) {
+  if (session.state.status !== status) {
+    operationalLog('session_status', { status, rooms: sessions.size, clients: socketServer.engine.clientsCount,
+      elapsedMs: Date.now() - session.state.observedAt });
+  }
   session.state.status = status;
   session.state.message = message;
   clearTimeout(session.publish);
@@ -173,14 +206,11 @@ async function start(session: Session) {
   if (session.closed || session.opening) return;
   const now = Date.now();
   while (upstreamStarts.length && upstreamStarts[0] <= now - 60_000) upstreamStarts.shift();
-  const day = new Date(now).toISOString().slice(0, 10);
-  if (dailyStarts.day !== day) dailyStarts = { day, count: 0 };
-  if (now < cooldownUntil || upstreamStarts.length >= 8 || dailyStarts.count >= env.MAX_UPSTREAM_STARTS_PER_DAY) {
+  if (now < cooldownUntil || upstreamStarts.length >= 8 || !reserveQuota(now)) {
     finish(session, 'capacity', 'Limite temporário da fonte. Tente novamente mais tarde.');
     return;
   }
   upstreamStarts.push(now);
-  dailyStarts.count++;
   session.opening = true;
   try {
     if (session.source) await session.source.close();
@@ -208,16 +238,20 @@ async function start(session: Session) {
           return true;
         },
       },
-      env.LIVE_PROVIDER === 'euler' ? 'euler' : 'connector',
     );
     session.source = source;
     if (await source.start() && !session.closed && !session.retry) {
       session.connectedAt = Date.now();
+      session.state.connectionMs = session.connectedAt - now;
       notify(session, 'live');
+      if (!session.state.avatar) refreshAvatar(session);
     }
   } catch (error) {
     if (session.closed) return;
     const backoff = retryDelay(error);
+    operationalLog('source_open_failure', { reason: backoff !== undefined ? 'capacity' :
+      offline(error) ? 'offline' : error instanceof Error && error.message === 'Euler room confirmation timed out' ? 'timeout' : 'unavailable',
+      elapsedMs: Date.now() - now });
     if (backoff !== undefined) {
       cooldownUntil = Math.max(cooldownUntil, Date.now() + backoff);
       finish(session, 'capacity', 'Limite temporário da fonte. Tente novamente mais tarde.');
@@ -235,18 +269,43 @@ async function start(session: Session) {
   }
 }
 
+function refreshAvatar(session: Session) {
+  if (!env.EULER_API_KEY || session.closed || session.state.status !== 'live' ||
+      Date.now() < cooldownUntil || Date.now() - (session.avatarLookupAt ?? 0) < 45_000 ||
+      !reserveQuota(Date.now())) return;
+  const snapshot = session.state;
+  session.avatarLookupAt = Date.now();
+  void fetchEulerProfileAvatars(snapshot.handle, env.EULER_API_KEY).then(urls => {
+    if (!urls?.length || session.closed || session.state !== snapshot) return;
+    const [avatar, ...alternates] = urls;
+    snapshot.avatar = avatar;
+    snapshot.avatarAlternates = alternates;
+    broadcast(session, true);
+  }).catch(() => {});
+}
+
 socketServer.on('connection', socket => {
   let current: Session | undefined;
   let attempts = 0;
   let windowStart = Date.now();
+  let previous: Snapshot | undefined;
+  const incremental = socket.handshake.auth.incremental === true;
   const observer: Observer = (state, reliable) => {
-    // Socket.IO drops volatile snapshots when the transport cannot keep up.
-    if (!reliable) socket.volatile.emit('monitor:state', state);
-    else socket.emit('monitor:state', state);
+    if (!incremental) {
+      if (reliable) socket.emit('monitor:state', state);
+      else socket.volatile.emit('monitor:state', state);
+      return;
+    }
+    // Keep the last sent baseline when a slow transport cannot accept an update.
+    if (!reliable && !socket.conn.transport.writable) return;
+    if (reliable || !previous || previous.handle !== state.handle) socket.emit('monitor:state', state);
+    else socket.emit('monitor:update', createUpdate(previous, state));
+    previous = { ...state, chat: [...state.chat], events: [...state.events], history: [...state.history] };
   };
   function leave() {
     const session = current;
     current = undefined;
+    previous = undefined;
     if (!session || session.closed) return;
     session.observers.delete(observer);
     if (session.observers.size === 0) {
@@ -254,6 +313,7 @@ socketServer.on('connection', socket => {
     }
   }
   socket.on('monitor:leave', leave);
+  socket.on('monitor:refresh-avatar', () => { if (current) refreshAvatar(current); });
   socket.on('disconnect', leave);
   socket.on('monitor:subscribe', (input: unknown, respond: unknown) => {
     if (typeof respond !== 'function') return;
@@ -279,7 +339,8 @@ socketServer.on('connection', socket => {
       clearTimeout(existing.idle);
       existing.observers.add(observer);
       updateCoverage(existing);
-      socket.emit('monitor:state', existing.state);
+      observer(existing.state, true);
+      if (!existing.state.avatar) refreshAvatar(existing);
       if (existing.state.status === 'reconnecting' && !existing.retry && !existing.opening) scheduleRetry(existing);
       return;
     }
@@ -288,11 +349,14 @@ socketServer.on('connection', socket => {
       socket.emit('monitor:state', { ...state, status: 'unavailable', message: 'A integração de dados ao vivo está desativada. Você pode abrir o perfil no TikTok.' });
       return;
     }
-    if (env.LIVE_PROVIDER === 'euler' && !pilotHandles.has(handle)) {
+    if (env.LIVE_PROVIDER === 'euler' && env.EULER_PROFILE_ACCESS === 'pilot' && !pilotHandles.has(handle)) {
       socket.emit('monitor:state', { ...state, status: 'unavailable', message: 'Este perfil está fora do piloto do monitor.' });
       return;
     }
-    if ((recentOffline.get(handle) ?? 0) > Date.now()) {
+    for (const [cachedHandle, expiresAt] of recentOffline) {
+      if (expiresAt <= Date.now()) recentOffline.delete(cachedHandle);
+    }
+    if (recentOffline.has(handle)) {
       socket.emit('monitor:state', { ...state, status: 'offline' });
       return;
     }
@@ -303,15 +367,23 @@ socketServer.on('connection', socket => {
     const session: Session = { state, observers: new Set([observer]), failures: 0, closed: false, memory: sourceMemory(), coveredMs: 0 };
     sessions.set(handle, session);
     current = session;
-    socket.emit('monitor:state', state);
+    observer(state, true);
     void start(session);
   });
 });
 
-app.get('/api/health', async () => ({ ok: true, provider: env.LIVE_PROVIDER }));
+app.get('/api/health', async (_request, reply) =>
+  reply.header('Cache-Control', 'no-store').send({ ok: true, provider: env.LIVE_PROVIDER, revision }));
 const dist = fileURLToPath(new URL('../../dist/', import.meta.url));
 if (existsSync(dist)) {
-  await app.register(serveStatic, { root: dist });
+  await app.register(serveStatic, {
+    root: dist,
+    cacheControl: false,
+    setHeaders(response, path) {
+      const versioned = /[/\\]assets[/\\][^/\\]+-[\w-]{8,}\.(js|css)$/.test(path);
+      response.header('Cache-Control', versioned ? 'public, max-age=31536000, immutable' : 'no-cache');
+    },
+  });
 }
 
 app.addHook('preClose', async () => {
@@ -319,8 +391,14 @@ app.addHook('preClose', async () => {
   socketServer.disconnectSockets(true);
 });
 
-const address = await app.listen({ host: env.HOST, port: env.PORT });
-process.stdout.write('TikTok LIVE Monitor disponível em ' + address + '\n');
+const stats = setInterval(() => operationalLog('service_stats', {
+  rooms: sessions.size, clients: socketServer.engine.clientsCount,
+  rssBytes: process.memoryUsage.rss(),
+}), 60_000);
+stats.unref();
+app.addHook('onClose', async () => clearInterval(stats));
+await app.listen({ host: env.HOST, port: env.PORT });
+operationalLog('service_started', { provider: env.LIVE_PROVIDER, revision: revision ?? 'local' });
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
     void app.close().catch(() => { process.exitCode = 1; });

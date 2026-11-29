@@ -45,7 +45,8 @@ test('managed source maps room, chat, audience and likes and signals expiry for 
   const frames = [
     { type: 'roomInfo', data: { roomInfo: { id: '123', isLive: true }, raw: { data: { is_private: false } }, user: { nickname: 'Anfitrião' } } },
     { messages: [
-      { type: 'WebcastChatMessage', data: { user: { uniqueId: 'viewer', userId: '456' }, comment: 'Teste' } },
+      { type: 'WebcastChatMessage', data: { user: { uniqueId: 'viewer', userId: '456',
+        profilePicture: { url: ['https://p16-common.tiktokcdn-eu.com/avatar.webp'] } }, comment: 'Teste' } },
       { type: 'WebcastRoomUserSeqMessage', data: { viewerCount: 21 } },
       { type: 'WebcastLikeMessage', data: { totalLikeCount: 320 } },
       { type: 'WebcastGiftMessage', data: { groupId: '1', giftId: 2, repeatCount: 1, repeatEnd: 0,
@@ -64,10 +65,11 @@ test('managed source maps room, chat, audience and likes and signals expiry for 
     let interrupted = 0;
     const source = openSource('creator', 'fixture-key', snapshot, { chat: 5, events: 5, history: 5 }, sourceMemory(), {
       change() {}, ended() {}, capacity() {}, identify: id => id === '123', closed() { interrupted++; },
-    }, 'euler');
+    });
     assert.equal(await source.start(), true);
     assert.equal(snapshot.roomId, '123');
     assert.equal(snapshot.chat[0].text, 'Teste');
+    assert.equal(snapshot.chat[0].avatar, 'https://p16-common.tiktokcdn-eu.com/avatar.webp');
     assert.equal(snapshot.metrics.viewers, 21);
     assert.equal(snapshot.metrics.likes, 320);
     assert.equal(snapshot.metrics.follows, undefined);

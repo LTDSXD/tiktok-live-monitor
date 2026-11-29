@@ -6,9 +6,9 @@ Estrutura proposta para a produção:
     apps/server       Fastify, Socket.IO, gerenciador de sessões e adaptador da fonte
     apps/protocol.ts  Tipos compartilhados de eventos, estados e métricas
 
-Uma instância Node serve os assets e o Socket.IO na mesma origem por trás do Cloudflare Tunnel. O navegador envia um @usuário validado. O servidor consulta o status sob demanda com cache curto, agrupa consultas simultâneas e abre o feed somente para uma sala pública em curso. O adaptador expõe consulta de estado, conexão de leitura e fechamento. O frontend recebe o estado completo da sala na inscrição e nas atualizações. Atualizações frequentes podem ser descartadas para clientes lentos. Após reconectar, o cliente repete a inscrição para receber o estado atual.
+Uma instância Node serve os assets e o Socket.IO na mesma origem por trás do Cloudflare Tunnel. O navegador envia um @usuário validado. O servidor consulta o status sob demanda com cache curto, agrupa consultas simultâneas e abre o feed somente para uma sala pública em curso. O adaptador expõe consulta de estado, conexão de leitura e fechamento. O frontend recebe um estado completo ao se inscrever, após reconectar e nas transições confiáveis. Durante a transmissão, clientes que negociam suporte a atualizações incrementais recebem as mudanças nas listas de chat e eventos, sem reenviar as listas completas a cada atualização. Quando o transporte está ocupado, o servidor mantém como base o último estado enviado.
 
-Uma sala mantém no máximo uma abertura em andamento e uma conexão ativa, usando o ID da sala assim que a origem o confirmar. A última saída dispara expiração curta. Encerramento confirmado revoga a sessão e libera a memória. Falhas transitórias mantêm estado **Reconectando** com backoff e jitter enquanto ainda houver interessados. Um novo ID indica outra LIVE. O estado offline depende de confirmação da fonte. O monitor não mantém polling contínuo de perfis offline.
+Uma sala mantém no máximo uma abertura em andamento e uma conexão ativa, usando o ID da sala assim que a origem o confirmar. Quando o último visitante sai ou o servidor detecta seu desligamento, começa a espera de `SESSION_IDLE_SECONDS` (30 segundos por padrão). Se alguém voltar antes do prazo, a sessão continua. Caso contrário, a conexão com o Euler é fechada e os dados da sessão são descartados. Encerramento confirmado revoga a sessão e libera a memória. Falhas transitórias mantêm estado **Reconectando** com backoff e jitter enquanto ainda houver interessados. Um novo ID indica outra LIVE. O estado offline depende de confirmação da fonte. O monitor não mantém polling contínuo de perfis offline.
 
 ## Contrato das métricas
 
@@ -24,4 +24,4 @@ Uma sala mantém no máximo uma abertura em andamento e uma conexão ativa, usan
 
 Cada métrica carrega origem, horário e escopo **Total da LIVE** ou **Desde o início do monitoramento**. Ausência de campo vira **Indisponível**. Zero depende de uma observação válida. Processar o lote inicial apenas se for possível distinguir eventos anteriores à abertura. Limitar campos e filas antes de distribuir, controlar clientes lentos e agrupar atualizações de alta frequência. A opção CSV exporta agregados da sessão ativa.
 
-A reprodução de vídeo permanece inativa. A interface oferece um link para abrir a LIVE no TikTok.
+O botão **Abrir no TikTok** direciona à transmissão original.

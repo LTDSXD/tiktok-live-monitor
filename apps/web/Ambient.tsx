@@ -1,10 +1,7 @@
 import { memo, useEffect, useRef } from 'react'
 
-type Mode = 'idle' | 'search' | 'monitor'
-
-export default memo(function Ambient({ mode }: { mode: Mode }) {
+export default memo(function Ambient() {
   const holder = useRef<HTMLDivElement>(null)
-  const still = mode === 'monitor'
   useEffect(() => {
     const node = holder.current
     if (!node) return
@@ -13,9 +10,9 @@ export default memo(function Ambient({ mode }: { mode: Mode }) {
     let active = true
     let dispose: (() => void) | undefined
     void import('./glass.ts').then(({ mountGlass }) => {
-      if (active) dispose = mountGlass(canvas, still)
+      if (active) dispose = mountGlass(canvas)
     }).catch(() => { canvas.style.opacity = '0' })
     return () => { active = false; dispose?.(); canvas.remove() }
-  }, [still])
-  return <div ref={holder} className="editorial-scene" data-mode={mode} aria-hidden="true"/>
+  }, [])
+  return <div ref={holder} className="editorial-scene" aria-hidden="true"/>
 })
