@@ -1,4 +1,5 @@
 # TikTok LIVE Monitor
+**Produção** · [Abrir o LIVE Monitor](https://live.tedyhub.com/)
 
 Painel web independente para acompanhar transmissões públicas do TikTok em tempo real. O visitante informa um @usuário e acompanha audiência, chat e eventos disponíveis na integração, em modo de leitura.
 
